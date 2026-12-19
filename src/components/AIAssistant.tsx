@@ -1,3 +1,4 @@
+import PlanPreview from "./PlanPreview";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
@@ -53,11 +54,9 @@ interface ChatMessage {
   error?: boolean;
 }
 
-export const ASSISTANT_HISTORY_KEY = "prostranstvo.assistant.history.v1";
-
-function loadHistory(): ChatMessage[] {
+function loadHistory(key: string): ChatMessage[] {
   try {
-    const raw = localStorage.getItem(ASSISTANT_HISTORY_KEY);
+    const raw = localStorage.getItem(key);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     return Array.isArray(parsed) ? parsed : [];
@@ -66,9 +65,9 @@ function loadHistory(): ChatMessage[] {
   }
 }
 
-function saveHistory(messages: ChatMessage[]) {
+function saveHistory(key: string, messages: ChatMessage[]) {
   try {
-    localStorage.setItem(ASSISTANT_HISTORY_KEY, JSON.stringify(messages.slice(-50)));
+    localStorage.setItem(key, JSON.stringify(messages.slice(-50)));
   } catch {
     /* quota */
   }
@@ -173,77 +172,9 @@ function MarkdownText({ text }: { text: string }) {
   return <div dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
-function PlanPreview({ plan }: { plan: PlanData }) {
-  const padding = 6;
-  const maxW = 220;
-  const maxH = 140;
-  const scale = Math.min(maxW / plan.room.width, maxH / plan.room.height);
-  const width = plan.room.width * scale + padding * 2;
-  const height = plan.room.height * scale + padding * 2;
-
-  const zoneColors: Record<string, string> = {
-    entrance: "#3b82f6",
-    waiting: "#8b5cf6",
-    service: "#f59e0b",
-    storage: "#10b981",
-    office: "#6366f1",
-    technical: "#64748b",
-    corridor: "#475569",
-  };
-
-  return (
-    <svg
-      viewBox={`0 0 ${width} ${height}`}
-      className="w-full h-auto rounded-lg bg-[#0a0a0a]"
-      role="img"
-      aria-label={`Мини-превью чертежа «${plan.name}»`}
-    >
-      <rect
-        x={padding}
-        y={padding}
-        width={plan.room.width * scale}
-        height={plan.room.height * scale}
-        fill="#0f172a"
-        stroke="#334155"
-        strokeWidth={1}
-      />
-      {plan.zones.map((zone) => {
-        const points = zone.points
-          .map((point) => `${padding + point.x * scale},${padding + point.y * scale}`)
-          .join(" ");
-        const color = zoneColors[zone.type] ?? "#475569";
-        return (
-          <polygon
-            key={zone.id}
-            points={points}
-            fill={color}
-            fillOpacity={0.25}
-            stroke={color}
-            strokeWidth={0.5}
-          />
-        );
-      })}
-      {plan.objects.map((obj) => (
-        <rect
-          key={obj.id}
-          x={padding + obj.x * scale}
-          y={padding + obj.y * scale}
-          width={Math.max(1, obj.width * scale)}
-          height={Math.max(1, obj.height * scale)}
-          fill="#e2e8f0"
-          fillOpacity={0.85}
-          stroke="#94a3b8"
-          strokeWidth={0.3}
-          rx={0.5}
-        />
-      ))}
-    </svg>
-  );
-}
-
 export default function AIAssistant() {
-  const { state, dispatch } = useAppState();
-  const [messages, setMessages] = useState<ChatMessage[]>(() => loadHistory());
+  const { state, dispatch, assistantHistoryKey } = useAppState();
+  const [messages, setMessages] = useState<ChatMessage[]>(() => loadHistory(assistantHistoryKey));
   const [draft, setDraft] = useState("");
   const [files, setFiles] = useState<ChatFile[]>([]);
   const [busy, setBusy] = useState(false);
@@ -253,8 +184,8 @@ export default function AIAssistant() {
   const busyRef = useRef(false);
 
   useEffect(() => {
-    saveHistory(messages);
-  }, [messages]);
+    saveHistory(assistantHistoryKey, messages);
+  }, [assistantHistoryKey, messages]);
 
   useEffect(() => {
     listRef.current?.scrollTo({ top: listRef.current.scrollHeight });
@@ -366,29 +297,17 @@ export default function AIAssistant() {
 
       const plan = result.kind === "plan" ? normalizePlan(result.plan) : undefined;
 
-      const zones = result.highlightZones ?? [];
-      const objects = result.highlightObjects ?? [];
-      const hType = result.highlightType ?? "info";
-
-      // 1) Сначала план (модификация), чтобы не затереть подсветку
-      if (plan && result.kind === "plan") {
-        const isModify = /перемест|подвинь|сдвинь|перенес|перестав|постав|✅/i.test(
-          result.message || "",
-        );
-        if (isModify) {
-          dispatch({ type: "SET_PLAN", payload: plan });
-        }
-      }
-
-      // 2) Потом подсветка
-      if (zones.length > 0 || objects.length > 0) {
-        dispatch({
-          type: "SET_HIGHLIGHTS",
-          payload: { zones, objects, type: hType },
-        });
-      } else {
-        dispatch({ type: "CLEAR_HIGHLIGHTS" });
-      }
+      const isModify = /перемест|подвинь|сдвинь|перенес|перестав|постав|✅/i.test(result.message || "");
+      dispatch({
+        type: "APPLY_ASSISTANT_RESULT",
+        projectId: state.currentPlan.id,
+        plan: isModify ? plan ?? undefined : undefined,
+        highlights: {
+          zones: result.highlightZones ?? [],
+          objects: result.highlightObjects ?? [],
+          type: result.highlightType ?? "info",
+        },
+      });
 
       const fallback =
         result.kind === "plan" && !plan
@@ -432,7 +351,7 @@ export default function AIAssistant() {
   const clearHistory = () => {
     setMessages([]);
     try {
-      localStorage.removeItem(ASSISTANT_HISTORY_KEY);
+      localStorage.removeItem(assistantHistoryKey);
     } catch {
       /* ignore */
     }

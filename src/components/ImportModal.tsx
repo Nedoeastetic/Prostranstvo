@@ -1,7 +1,8 @@
 import { useState, useRef } from 'react';
 import { Upload, FileJson, FileImage, FileText, X } from 'lucide-react';
-import { PlanData } from '../types';
+import type { PlanData } from '../types';
 import { v4 as uuidv4 } from 'uuid';
+import { readPlanFile } from '../planFile';
 
 interface ImportModalProps {
   isOpen: boolean;
@@ -13,6 +14,8 @@ export default function ImportModal({ isOpen, onClose, onImport }: ImportModalPr
   const [dragActive, setDragActive] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [importType, setImportType] = useState<'json' | 'svg' | 'image'>('json');
+  const [importError, setImportError] = useState('');
+  const [importing, setImporting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const handleDrag = (e: React.DragEvent) => {
@@ -42,27 +45,27 @@ export default function ImportModal({ isOpen, onClose, onImport }: ImportModalPr
   };
 
   const handleFile = (file: File) => {
-    setSelectedFile(file);
-    
-    // Определяем тип по расширению
+    setImportError('');
     const ext = file.name.split('.').pop()?.toLowerCase();
-    if (ext === 'json') {
-      setImportType('json');
-    } else if (ext === 'svg') {
-      setImportType('svg');
-    } else if (['png', 'jpg', 'jpeg'].includes(ext || '')) {
-      setImportType('image');
+    if (ext !== 'json' && ext !== 'svg' && ext !== 'png' && ext !== 'jpg' && ext !== 'jpeg') {
+      setSelectedFile(null);
+      setImportError('Выберите файл JSON, SVG, PNG или JPG.');
+      return;
     }
+    setImportType(ext === 'json' || ext === 'svg' ? ext : 'image');
+    setSelectedFile(file);
   };
 
   const handleImport = async () => {
-    if (!selectedFile) return;
+    if (!selectedFile || importing) return;
 
+    setImportError('');
+    setImporting(true);
     try {
       let plan: PlanData;
 
       if (importType === 'json') {
-        plan = await importJSON(selectedFile);
+        plan = await readPlanFile(selectedFile);
       } else if (importType === 'svg') {
         plan = await importSVG(selectedFile);
       } else {
@@ -72,29 +75,10 @@ export default function ImportModal({ isOpen, onClose, onImport }: ImportModalPr
       onImport(plan);
       onClose();
     } catch (error) {
-      console.error('Import error:', error);
-      alert('Ошибка при импорте файла. Проверьте формат и содержимое файла.');
+      setImportError(error instanceof Error ? error.message : 'Не удалось импортировать чертёж.');
+    } finally {
+      setImporting(false);
     }
-  };
-
-  const importJSON = async (file: File): Promise<PlanData> => {
-    const text = await file.text();
-    const data = JSON.parse(text);
-    
-    // Валидация структуры
-    if (!data.room || !data.zones || !data.objects) {
-      throw new Error('Invalid JSON structure');
-    }
-
-    return {
-      id: uuidv4(),
-      name: data.name || 'Импортированный план',
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString(),
-      room: data.room,
-      zones: data.zones,
-      objects: data.objects,
-    };
   };
 
   const importSVG = async (file: File): Promise<PlanData> => {
@@ -104,7 +88,7 @@ export default function ImportModal({ isOpen, onClose, onImport }: ImportModalPr
     const svg = svgDoc.querySelector('svg');
 
     if (!svg) {
-      throw new Error('Invalid SVG file');
+      throw new Error('Не удалось прочитать файл SVG.');
     }
 
     // Получаем размеры из viewBox или width/height
@@ -112,7 +96,7 @@ export default function ImportModal({ isOpen, onClose, onImport }: ImportModalPr
     let width = 10, height = 10;
 
     if (viewBox) {
-      const [, , vbWidth, vbHeight] = viewBox.split(' ').map(parseFloat);
+      const [, , vbWidth, vbHeight] = viewBox.trim().split(/[\s,]+/).map(Number);
       width = vbWidth / 50; // Конвертируем пиксели в метры
       height = vbHeight / 50;
     } else {
@@ -120,6 +104,10 @@ export default function ImportModal({ isOpen, onClose, onImport }: ImportModalPr
       const h = parseFloat(svg.getAttribute('height') || '500');
       width = w / 50;
       height = h / 50;
+    }
+
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+      throw new Error('В файле SVG некорректные размеры.');
     }
 
     // Создаём базовый план с одной зоной
@@ -208,6 +196,7 @@ export default function ImportModal({ isOpen, onClose, onImport }: ImportModalPr
           </h2>
           <button
             onClick={onClose}
+            disabled={importing}
             className="p-2 rounded-lg hover:bg-slate-700 text-slate-400 hover:text-white transition-colors"
           >
             <X size={20} />
@@ -240,7 +229,10 @@ export default function ImportModal({ isOpen, onClose, onImport }: ImportModalPr
           ref={fileInputRef}
           type="file"
           accept=".json,.svg,.png,.jpg,.jpeg"
-          onChange={handleFileSelect}
+          onChange={(event) => {
+            handleFileSelect(event);
+            event.currentTarget.value = '';
+          }}
           className="hidden"
         />
 
@@ -275,9 +267,11 @@ export default function ImportModal({ isOpen, onClose, onImport }: ImportModalPr
         )}
 
         {/* Actions */}
+        {importError && <p role="alert" className="mt-4 text-sm text-amber-300">{importError}</p>}
         <div className="flex gap-3 mt-6">
           <button
             onClick={onClose}
+            disabled={importing}
             className="flex-1 px-4 py-2.5 rounded-lg border border-slate-600 text-white text-sm font-medium hover:bg-slate-700 transition-colors"
             style={{ fontFamily: 'Inter, sans-serif' }}
           >
@@ -285,7 +279,7 @@ export default function ImportModal({ isOpen, onClose, onImport }: ImportModalPr
           </button>
           <button
             onClick={handleImport}
-            disabled={!selectedFile}
+            disabled={!selectedFile || importing}
             className="flex-1 px-4 py-2.5 rounded-md text-white text-sm font-medium transition-all hover:opacity-90 disabled:opacity-50 disabled:cursor-not-allowed"
             style={{
               background: selectedFile
@@ -294,7 +288,7 @@ export default function ImportModal({ isOpen, onClose, onImport }: ImportModalPr
               fontFamily: 'Inter, sans-serif',
             }}
           >
-            Импортировать
+            {importing ? 'Импорт…' : 'Импортировать'}
           </button>
         </div>
       </div>

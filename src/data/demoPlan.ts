@@ -1,4 +1,4 @@
-import { PlanData } from './types';
+import type { PlanData } from '../types';
 
 export const demoPlan: PlanData = {
   id: 'demo-plan-001',

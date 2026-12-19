@@ -1,11 +1,13 @@
-import React, { createContext, useContext, useReducer, ReactNode, useEffect } from 'react';
+import React, { createContext, useContext, useReducer, ReactNode, useMemo } from 'react';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { PlanData, EquipmentObject, FunctionalZone, ValidationResult, AIRecommendation, CustomObjectType } from './types';
 import { demoPlan } from './data/demoPlan';
+import { demoProjects } from './data/demoProjects';
 import { v4 as uuidv4 } from 'uuid';
-
-const STORAGE_KEY = 'pochta_prostranstvo_state';
-const CUSTOM_OBJECTS_KEY = 'pochta_prostranstvo_custom_objects';
-const ASSISTANT_HISTORY_KEY = 'prostranstvo.assistant.history.v1';
+import { useWorkspaceSync } from './useWorkspaceSync';
+import type { SaveStatus } from './useWorkspaceSync';
+import { withLocalCopies } from './workspace';
+import type { WorkspaceData, WorkspaceVersion } from './workspace';
 
 const EMPTY_HIGHLIGHTS = {
   zones: [] as string[],
@@ -13,41 +15,16 @@ const EMPTY_HIGHLIGHTS = {
   type: 'info' as const,
 };
 
-const loadCustomObjectTypes = (): CustomObjectType[] => {
-  try {
-    const saved = localStorage.getItem(CUSTOM_OBJECTS_KEY);
-    if (saved) {
-      return JSON.parse(saved);
-    }
-  } catch (error) {
-    console.error('Failed to load custom objects from localStorage:', error);
-  }
-  return [];
-};
-
-const loadInitialState = (): AppState => {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) {
-      const parsed = JSON.parse(saved);
-      return {
-        ...initialStateTemplate,
-        ...parsed,
-        customObjectTypes: loadCustomObjectTypes(),
-        // Подсветка не восстанавливаем из localStorage — она сессионная
-        highlightedIds: EMPTY_HIGHLIGHTS,
-      };
-    }
-  } catch (error) {
-    console.error('Failed to load state from localStorage:', error);
-  }
-  return { ...initialStateTemplate, customObjectTypes: loadCustomObjectTypes() };
-};
+function includeDemoProjects(currentPlan: PlanData, otherPlans: PlanData[]): PlanData[] {
+  const knownIds = new Set([currentPlan.id, ...otherPlans.map((plan) => plan.id)]);
+  return [...otherPlans, ...demoProjects.filter((plan) => !knownIds.has(plan.id))];
+}
 
 interface AppState {
-  isAuthenticated: boolean;
-  currentPage: 'login' | 'home' | 'editor';
+  currentPage: 'home' | 'account' | 'editor';
+  profileName: string;
   currentPlan: PlanData;
+  otherPlans: PlanData[];
   selectedObjectId: string | null;
   selectedZoneId: string | null;
   activeTab: 'editor' | 'inventory' | 'validation' | 'ai' | '3d';
@@ -61,10 +38,13 @@ interface AppState {
 }
 
 type AppAction =
-  | { type: 'LOGIN' }
-  | { type: 'LOGOUT' }
   | { type: 'SET_PAGE'; payload: AppState['currentPage'] }
   | { type: 'SET_PLAN'; payload: PlanData }
+  | { type: 'OPEN_PROJECT'; payload: PlanData }
+  | { type: 'RENAME_PROJECT'; id: string; name: string }
+  | { type: 'SET_PROFILE_NAME'; payload: string }
+  | { type: 'RESTORE_WORKSPACE'; payload: WorkspaceData }
+  | { type: 'IMPORT_LEGACY_WORKSPACE'; payload: WorkspaceData }
   | { type: 'CREATE_NEW_PLAN' }
   | { type: 'RESET_TO_DEMO' }
   | { type: 'SELECT_OBJECT'; payload: string | null }
@@ -84,13 +64,14 @@ type AppAction =
   | { type: 'APPLY_RECOMMENDATION'; payload: string }
   | { type: 'ADD_CUSTOM_OBJECT_TYPE'; payload: CustomObjectType }
   | { type: 'DELETE_CUSTOM_OBJECT_TYPE'; payload: string }
-  | { type: 'SET_HIGHLIGHTS'; payload: { zones: string[]; objects: string[]; type: 'warning' | 'error' | 'info' } }
+  | { type: 'APPLY_ASSISTANT_RESULT'; projectId: string; plan?: PlanData; highlights: AppState['highlightedIds'] }
   | { type: 'CLEAR_HIGHLIGHTS' };
 
 const initialStateTemplate: AppState = {
-  isAuthenticated: false,
-  currentPage: 'login',
-  currentPlan: JSON.parse(JSON.stringify(demoPlan)),
+  currentPage: 'home',
+  profileName: 'Пользователь',
+  currentPlan: demoPlan,
+  otherPlans: includeDemoProjects(demoPlan, []),
   selectedObjectId: null,
   selectedZoneId: null,
   activeTab: 'editor',
@@ -103,30 +84,86 @@ const initialStateTemplate: AppState = {
   highlightedIds: EMPTY_HIGHLIGHTS,
 };
 
+function initializeWorkspace(data: WorkspaceData): AppState {
+  const [currentPlan = demoPlan, ...otherPlans] = [...data.plans].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return {
+    ...initialStateTemplate,
+    profileName: data.profileName,
+    currentPlan,
+    otherPlans,
+    customObjectTypes: data.customObjectTypes,
+  };
+}
+
+function setCurrentPlan(state: AppState, plan: PlanData): AppState {
+  const switchingProjects = plan.id !== state.currentPlan.id;
+  return {
+    ...state,
+    currentPlan: plan,
+    otherPlans: switchingProjects
+      ? [state.currentPlan, ...state.otherPlans.filter((saved) => saved.id !== plan.id)]
+      : state.otherPlans,
+    selectedObjectId: null,
+    selectedZoneId: null,
+    validationResults: [],
+    aiRecommendations: [],
+    highlightedIds: switchingProjects ? EMPTY_HIGHLIGHTS : state.highlightedIds,
+  };
+}
+
+function openProject(state: AppState, plan: PlanData): AppState {
+  return {
+    ...setCurrentPlan(state, plan),
+    currentPage: 'editor',
+    activeTab: 'editor',
+    tool: 'select',
+    zoom: initialStateTemplate.zoom,
+    panOffset: initialStateTemplate.panOffset,
+    highlightedIds: EMPTY_HIGHLIGHTS,
+  };
+}
+
 function appReducer(state: AppState, action: AppAction): AppState {
   switch (action.type) {
-    case 'LOGIN':
-      return { ...state, isAuthenticated: true, currentPage: 'home' };
-
-    case 'LOGOUT':
-      try {
-        localStorage.removeItem(STORAGE_KEY);
-      } catch (error) {
-        console.error('Failed to clear localStorage:', error);
-      }
-      return { ...state, isAuthenticated: false, currentPage: 'login' };
-
     case 'SET_PAGE':
       return { ...state, currentPage: action.payload };
 
     case 'SET_PLAN':
+      return setCurrentPlan(state, action.payload);
+
+    case 'OPEN_PROJECT':
+      return openProject(state, action.payload);
+
+    case 'RENAME_PROJECT': {
+      const name = action.name.trim();
+      if (!name) return state;
+      const rename = (plan: PlanData) => plan.id === action.id && plan.name !== name
+        ? { ...plan, name, updatedAt: new Date().toISOString() }
+        : plan;
+
+      return state.currentPlan.id === action.id
+        ? { ...state, currentPlan: rename(state.currentPlan) }
+        : { ...state, otherPlans: state.otherPlans.map(rename) };
+    }
+
+    case 'SET_PROFILE_NAME':
+      return { ...state, profileName: action.payload.trim() || state.profileName };
+
+    case 'RESTORE_WORKSPACE':
+      return { ...initializeWorkspace(action.payload), currentPage: 'account' };
+
+    case 'IMPORT_LEGACY_WORKSPACE': {
+      const merged = withLocalCopies({
+        profileName: state.profileName,
+        plans: [state.currentPlan, ...state.otherPlans],
+        customObjectTypes: state.customObjectTypes,
+      }, action.payload);
       return {
         ...state,
-        currentPlan: action.payload,
-        selectedObjectId: null,
-        selectedZoneId: null,
-        // не трогаем highlightedIds
+        otherPlans: merged.plans.filter((plan) => plan.id !== state.currentPlan.id),
+        customObjectTypes: merged.customObjectTypes,
       };
+    }
 
     case 'SELECT_OBJECT':
       return {
@@ -269,69 +306,57 @@ function appReducer(state: AppState, action: AppAction): AppState {
     }
     case 'ADD_CUSTOM_OBJECT_TYPE': {
       const customObjectTypes = [...state.customObjectTypes, action.payload];
-      try {
-        localStorage.setItem(CUSTOM_OBJECTS_KEY, JSON.stringify(customObjectTypes));
-      } catch (error) {
-        console.error('Failed to save custom objects:', error);
-      }
       return { ...state, customObjectTypes };
     }
     case 'DELETE_CUSTOM_OBJECT_TYPE': {
       const customObjectTypes = state.customObjectTypes.filter((t) => t.id !== action.payload);
-      try {
-        localStorage.setItem(CUSTOM_OBJECTS_KEY, JSON.stringify(customObjectTypes));
-      } catch (error) {
-        console.error('Failed to save custom objects:', error);
-      }
       return { ...state, customObjectTypes };
     }
 
-    case 'RESET_TO_DEMO':
-      try {
-        localStorage.removeItem(STORAGE_KEY);
-        localStorage.removeItem(ASSISTANT_HISTORY_KEY);
-      } catch (error) {
-        console.error('Failed to clear localStorage:', error);
-      }
+    case 'RESET_TO_DEMO': {
+      const currentPlan = state.otherPlans.find((plan) => plan.id === demoPlan.id) ?? demoPlan;
+      const otherPlans = state.otherPlans.filter((plan) => plan.id !== currentPlan.id);
       return {
         ...initialStateTemplate,
+        currentPlan,
+        otherPlans: includeDemoProjects(currentPlan, otherPlans),
+        profileName: state.profileName,
         customObjectTypes: state.customObjectTypes,
-        highlightedIds: EMPTY_HIGHLIGHTS,
       };
+    }
 
-    case 'SET_HIGHLIGHTS':
-      return { ...state, highlightedIds: action.payload };
+    case 'APPLY_ASSISTANT_RESULT': {
+      if (state.currentPage !== 'editor' || state.currentPlan.id !== action.projectId) return state;
+      const nextState = action.plan ? setCurrentPlan(state, action.plan) : state;
+      return { ...nextState, highlightedIds: action.highlights };
+    }
 
     case 'CLEAR_HIGHLIGHTS':
       return { ...state, highlightedIds: EMPTY_HIGHLIGHTS };
 
-    case 'CREATE_NEW_PLAN':
-      return {
-        ...state,
-        currentPlan: {
-          id: `plan-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-          name: 'Новый чертёж',
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          room: {
-            id: `room-${Date.now()}`,
-            name: 'Зал',
-            width: 10,
-            height: 10,
-            walls: [
-              { x: 0, y: 0 },
-              { x: 10, y: 0 },
-              { x: 10, y: 10 },
-              { x: 0, y: 10 },
-            ],
-          },
-          zones: [],
-          objects: [],
+    case 'CREATE_NEW_PLAN': {
+      const now = new Date().toISOString();
+      return openProject(state, {
+        id: `plan-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
+        name: 'Новый чертёж',
+        createdAt: now,
+        updatedAt: now,
+        room: {
+          id: `room-${Date.now()}`,
+          name: 'Зал',
+          width: 10,
+          height: 10,
+          walls: [
+            { x: 0, y: 0 },
+            { x: 10, y: 0 },
+            { x: 10, y: 10 },
+            { x: 0, y: 10 },
+          ],
         },
-        selectedObjectId: null,
-        selectedZoneId: null,
-        highlightedIds: EMPTY_HIGHLIGHTS,
-      };
+        zones: [],
+        objects: [],
+      });
+    }
 
     default:
       return state;
@@ -341,18 +366,38 @@ function appReducer(state: AppState, action: AppAction): AppState {
 const AppContext = createContext<{
   state: AppState;
   dispatch: React.Dispatch<AppAction>;
+  saveWorkspace: () => Promise<boolean>;
+  resolveConflict: () => Promise<void>;
+  saveStatus: SaveStatus;
+  email: string;
+  assistantHistoryKey: string;
 } | null>(null);
 
-export function AppProvider({ children }: { children: ReactNode }) {
-  const [state, dispatch] = useReducer(appReducer, null, loadInitialState);
-  useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch (error) {
-      console.error('Failed to save state to localStorage:', error);
-    }
-  }, [state]);
-  return <AppContext.Provider value={{ state, dispatch }}>{children}</AppContext.Provider>;
+interface AppProviderProps {
+  client: SupabaseClient;
+  userId: string;
+  email: string;
+  namespace: string;
+  remote: WorkspaceVersion;
+  draft: WorkspaceVersion | null;
+  children: ReactNode;
+}
+
+export function AppProvider({ client, userId, email, namespace, remote, draft, children }: AppProviderProps) {
+  const [state, dispatch] = useReducer(appReducer, draft?.data ?? remote.data, initializeWorkspace);
+  const { profileName, currentPlan, otherPlans, customObjectTypes } = state;
+  const data = useMemo(() => ({ profileName, plans: [currentPlan, ...otherPlans], customObjectTypes }),
+    [profileName, currentPlan, otherPlans, customObjectTypes]);
+  const sync = useWorkspaceSync({
+    client, userId, namespace, remote, draft, data,
+    onResolve: (workspace) => dispatch({ type: 'RESTORE_WORKSPACE', payload: workspace }),
+  });
+
+  return (
+    <AppContext.Provider value={{ state, dispatch, email, assistantHistoryKey: `${namespace}:assistant`, ...sync }}>
+      {children}
+    </AppContext.Provider>
+  );
 }
 
 export function useAppState() {

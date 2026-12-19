@@ -1,67 +1,38 @@
-import { useAppState, validatePlan, generateAIRecommendations } from '../store';
+import { useRef, useState } from 'react';
+import { useAppState } from '../store';
+import { downloadPlanFile, readPlanFile } from '../planFile';
+import type { PlanData } from '../types';
 import {
   MousePointer2,
   Upload,
-  CheckCircle2,
-  Sparkles,
+  Download,
   Box,
   Layers,
   BarChart3,
   ShieldCheck,
   Brain,
   Save,
-  LogOut,
+  Home,
+  UserRound,
 } from 'lucide-react';
 
-/** Тот же ключ, что в AIAssistant.tsx */
-const ASSISTANT_HISTORY_KEY = 'prostranstvo.assistant.history.v1';
-
-export default function TopBar() {
-  const { state, dispatch } = useAppState();
+export default function TopBar({ onImportProject }: { onImportProject: (plan: PlanData) => void }) {
+  const { state, dispatch, saveWorkspace, saveStatus, assistantHistoryKey } = useAppState();
   const { activeTab, currentPlan } = state;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [fileError, setFileError] = useState('');
+  const [loadingFile, setLoadingFile] = useState(false);
 
-  const handleSave = () => {
-    const data = JSON.stringify(currentPlan, null, 2);
-    const blob = new Blob([data], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${currentPlan.name.replace(/[^a-zA-Zа-яА-Я0-9]/g, '_')}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleLoad = () => {
-    const input = document.createElement('input');
-    input.type = 'file';
-    input.accept = '.json';
-    input.onchange = (e) => {
-      const file = (e.target as HTMLInputElement).files?.[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (ev) => {
-        try {
-          const data = JSON.parse(ev.target?.result as string);
-          dispatch({ type: 'SET_PLAN', payload: data });
-        } catch {
-          alert('Ошибка чтения файла');
-        }
-      };
-      reader.readAsText(file);
-    };
-    input.click();
-  };
-
-  const handleValidate = () => {
-    const results = validatePlan(currentPlan);
-    dispatch({ type: 'SET_VALIDATION', payload: results });
-    dispatch({ type: 'SET_TAB', payload: 'validation' });
-  };
-
-  const handleAI = () => {
-    const recs = generateAIRecommendations(currentPlan);
-    dispatch({ type: 'SET_AI_RECOMMENDATIONS', payload: recs });
-    dispatch({ type: 'SET_TAB', payload: 'ai' });
+  const handleLoad = async (file: File) => {
+    setFileError('');
+    setLoadingFile(true);
+    try {
+      onImportProject(await readPlanFile(file));
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Не удалось загрузить чертёж.');
+    } finally {
+      setLoadingFile(false);
+    }
   };
 
   const handleReset = () => {
@@ -73,16 +44,8 @@ export default function TopBar() {
       return;
     }
 
-    // История чата ИИ
-    try {
-      localStorage.removeItem(ASSISTANT_HISTORY_KEY);
-    } catch {
-      /* ignore */
-    }
-
-    dispatch({ type: 'CLEAR_HIGHLIGHTS' });
+    try { localStorage.removeItem(assistantHistoryKey); } catch { /* Storage may be disabled. */ }
     dispatch({ type: 'RESET_TO_DEMO' });
-    window.location.reload();
   };
 
   const tabs = [
@@ -94,74 +57,112 @@ export default function TopBar() {
   ];
 
   return (
-    <header className="h-14 bg-[#737676] border-b border-slate-700 flex items-center px-4 gap-4 shrink-0">
-      {/* Logo */}
-      <div className="flex items-center gap-2.5 mr-4">
-        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-blue-800 flex items-center justify-center">
-          <Layers size={16} className="text-white" />
+    <header className="shrink-0 border-b border-slate-700">
+      <div className="flex min-h-14 flex-wrap items-center gap-x-3 gap-y-1 bg-[#737676] px-4 py-1.5">
+        {/* Logo */}
+        <div className="flex items-center gap-2.5 mr-4">
+          <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-blue-600 to-blue-800 flex items-center justify-center">
+            <Layers size={16} className="text-white" />
+          </div>
+        </div>
+
+        {/* Tabs */}
+        <nav className="flex flex-wrap items-center gap-1" aria-label="Режимы работы">
+          {tabs.map((tab) => {
+            const Icon = tab.icon;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => dispatch({ type: 'SET_TAB', payload: tab.id })}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
+                  activeTab === tab.id
+                    ? 'bg-white/20 text-white shadow-sm'
+                    : 'text-slate-200 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                <Icon size={14} />
+                {tab.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Spacer */}
+        <div className="flex-1" />
+
+        {/* Actions */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            onClick={saveWorkspace}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white hover:bg-white/10 transition-colors"
+            title="Сохранить чертёж в аккаунте"
+          >
+            <Save size={14} />
+            Сохранить
+          </button>
+          <button
+            onClick={() => downloadPlanFile(currentPlan)}
+            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10"
+          >
+            <Download size={14} />
+            Скачать JSON
+          </button>
+          <button
+            onClick={() => fileInput.current?.click()}
+            disabled={loadingFile}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white hover:bg-white/10 transition-colors"
+            title="Загрузить чертёж как отдельный проект"
+          >
+            <Upload size={14} />
+            {loadingFile ? 'Загрузка…' : 'Загрузить JSON'}
+          </button>
+          <input
+            type="file"
+            ref={fileInput}
+            accept=".json,application/json"
+            className="hidden"
+            onChange={(event) => {
+              const file = event.currentTarget.files?.[0];
+              event.currentTarget.value = '';
+              if (file) void handleLoad(file);
+            }}
+          />
+
+          <button
+            onClick={handleReset}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-red-300 border border-red-900/50 hover:bg-red-950/40 transition-colors"
+            title="Сбросить чертёж и чат ИИ-ассистента"
+          >
+            🗑 Сбросить
+          </button>
+
+          <div className="w-px h-6 bg-white/20 mx-1" />
+          <button
+            onClick={() => dispatch({ type: 'SET_PAGE', payload: 'home' })}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white hover:bg-white/10 transition-colors"
+            title="На главную"
+          >
+            <Home size={14} />
+            Главная
+          </button>
+          <button
+            onClick={() => dispatch({ type: 'SET_PAGE', payload: 'account' })}
+            className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-white hover:bg-white/10"
+          >
+            <UserRound size={14} />
+            Личный кабинет
+          </button>
         </div>
       </div>
-
-      {/* Tabs */}
-      <nav className="flex items-center gap-1">
-        {tabs.map((tab) => {
-          const Icon = tab.icon;
-          return (
-            <button
-              key={tab.id}
-              onClick={() => dispatch({ type: 'SET_TAB', payload: tab.id })}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all ${
-                activeTab === tab.id
-                  ? 'bg-white/20 text-white shadow-sm'
-                  : 'text-slate-200 hover:text-white hover:bg-white/10'
-              }`}
-            >
-              <Icon size={14} />
-              {tab.label}
-            </button>
-          );
-        })}
-      </nav>
-
-      {/* Spacer */}
-      <div className="flex-1" />
-
-      {/* Actions */}
-      <div className="flex items-center gap-1.5">
-        <button
-          onClick={handleSave}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white hover:bg-white/10 transition-colors"
-          title="Сохранить план"
-        >
-          <Save size={14} />
-          Сохранить
-        </button>
-        <button
-          onClick={handleLoad}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white hover:bg-white/10 transition-colors"
-          title="Загрузить план"
-        >
-          <Upload size={14} />
-          Загрузить
-        </button>
-
-        <button
-          onClick={handleReset}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-red-300 border border-red-900/50 hover:bg-red-950/40 transition-colors"
-          title="Сбросить чертёж и чат ИИ-ассистента"
-        >
-          🗑 Сбросить
-        </button>
-
-        <div className="w-px h-6 bg-white/20 mx-1" />
-        <button
-          onClick={() => dispatch({ type: 'SET_PAGE', payload: 'home' })}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-white hover:bg-white/10 transition-colors"
-          title="На главную"
-        >
-          <LogOut size={14} />
-          Главная
-        </button>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 bg-[#1e1e1e] px-4 py-1.5 text-xs">
+        <span className="min-w-0 truncate text-slate-200">{currentPlan.name}</span>
+        <span role="status" className={saveStatus === 'error' || saveStatus === 'conflict' ? 'text-amber-300' : 'text-slate-300'}>
+          {saveStatus === 'saved' && 'Сохранено в аккаунте'}
+          {(saveStatus === 'pending' || saveStatus === 'saving') && 'Синхронизация…'}
+          {saveStatus === 'error' && 'Не удалось сохранить в аккаунте. Повторите попытку или скачайте JSON.'}
+          {saveStatus === 'conflict' && 'В аккаунте есть новая версия. Откройте личный кабинет, чтобы объединить чертежи.'}
+        </span>
+        {fileError && <p role="alert" className="w-full text-amber-300">{fileError}</p>}
       </div>
     </header>
   );

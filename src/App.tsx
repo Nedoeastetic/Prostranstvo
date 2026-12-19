@@ -1,5 +1,8 @@
-import { AppProvider, useAppState } from './store';
-import LoginScreen from './components/LoginScreen';
+import { useState } from 'react';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import { useAppState } from './store';
+import AuthGate from './components/AuthGate';
+import CloudWorkspace from './components/CloudWorkspace';
 import HomePage from './components/HomePage';
 import TopBar from './components/TopBar';
 import Editor2D from './components/Editor2D';
@@ -8,37 +11,58 @@ import InventoryPanel from './components/InventoryPanel';
 import ValidationPanel from './components/ValidationPanel';
 import AIAssistant from './components/AIAssistant';
 import View3D from './components/View3D';
+import { v4 as uuid } from 'uuid';
+import type { PlanData } from './types';
+import { supabase } from './supabase';
 
-function AppContent() {
-  const { state, dispatch } = useAppState();
+function AppContent({ client }: { client: SupabaseClient }) {
+  const { state, dispatch, saveWorkspace } = useAppState();
+  const [logoutError, setLogoutError] = useState('');
+  const [loggingOut, setLoggingOut] = useState(false);
 
-  // Экран входа
-  if (!state.isAuthenticated) {
-    return <LoginScreen onLogin={() => dispatch({ type: 'LOGIN' })} />;
+  async function logout() {
+    if (loggingOut) return;
+    setLogoutError('');
+    setLoggingOut(true);
+    try {
+      if (!await saveWorkspace()) {
+        setLogoutError('Есть изменения, которые ещё не сохранились. Проверьте статус сохранения в личном кабинете.');
+        return;
+      }
+      const { error } = await client.auth.signOut({ scope: 'local' });
+      if (error) throw error;
+    } catch {
+      setLogoutError('Не удалось выйти из аккаунта. Повторите попытку.');
+    } finally {
+      setLoggingOut(false);
+    }
   }
 
+  const importProject = (plan: PlanData) => {
+    const now = new Date().toISOString();
+    dispatch({
+      type: 'OPEN_PROJECT',
+      payload: { ...plan, id: uuid(), name: `${plan.name} (Копия)`, createdAt: now, updatedAt: now },
+    });
+  };
+
   // Главная страница
-  if (state.currentPage === 'home') {
+  if (state.currentPage === 'home' || state.currentPage === 'account') {
+    const recentProjects = [state.currentPlan, ...state.otherPlans].sort((a, b) =>
+      (b.updatedAt ?? '').localeCompare(a.updatedAt ?? ''),
+    );
+
     return (
       <HomePage
-        onCreateProject={() => {
-          dispatch({ type: 'CREATE_NEW_PLAN' });
-          dispatch({ type: 'SET_PAGE', payload: 'editor' });
-        }}
-        onOpenProject={() => dispatch({ type: 'SET_PAGE', payload: 'editor' })}
-        onImportProject={(plan) => {
-          // Создаём глубокую копию и новый ID, чтобы импорт не перезаписывал старые данные
-          const newPlan = {
-            ...plan,
-            id: `plan-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-            name: plan.name ? `${plan.name} (Копия)` : 'Импортированный чертёж',
-            createdAt: new Date().toISOString(),
-            updatedAt: new Date().toISOString(),
-          };
-          dispatch({ type: 'SET_PLAN', payload: newPlan });
-          dispatch({ type: 'SET_PAGE', payload: 'editor' });
-        }}
-        onLogout={() => dispatch({ type: 'LOGOUT' })}
+        page={state.currentPage}
+        onNavigate={(page) => dispatch({ type: 'SET_PAGE', payload: page })}
+        recentProjects={recentProjects}
+        onCreateProject={() => dispatch({ type: 'CREATE_NEW_PLAN' })}
+        onOpenProject={(plan) => dispatch({ type: 'OPEN_PROJECT', payload: plan })}
+        onImportProject={importProject}
+        onLogout={logout}
+        loggingOut={loggingOut}
+        logoutError={logoutError}
       />
     );
   }
@@ -46,7 +70,7 @@ function AppContent() {
   // Редактор
   return (
     <div className="h-screen w-screen flex flex-col bg-[#141414] overflow-hidden">
-      <TopBar />
+      <TopBar onImportProject={importProject} />
       <div className="flex-1 flex overflow-hidden">
         {state.activeTab === 'editor' && (
           <>
@@ -66,9 +90,22 @@ function AppContent() {
 }
 
 export default function App() {
+  const client = supabase;
+  if (!client) {
+    return (
+      <main className="mx-auto max-w-lg space-y-3 px-6 py-20 text-slate-100">
+        <h1 className="text-2xl font-semibold">Вход пока не настроен</h1>
+        <p>Подключите проект Supabase в файле <code>.env.local</code>. Порядок настройки описан в README.</p>
+      </main>
+    );
+  }
   return (
-    <AppProvider>
-      <AppContent />
-    </AppProvider>
+    <AuthGate client={client}>
+      {(session) => (
+        <CloudWorkspace key={session.user.id} client={client} user={session.user}>
+          <AppContent client={client} />
+        </CloudWorkspace>
+      )}
+    </AuthGate>
   );
 }
