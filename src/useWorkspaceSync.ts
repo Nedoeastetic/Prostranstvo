@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { fetchWorkspace, RevisionConflict, sameWorkspace, saveDraft, withLocalCopies, writeWorkspace } from './workspace';
 import type { WorkspaceData, WorkspaceVersion } from './workspace';
 
 export type SaveStatus = 'pending' | 'saving' | 'saved' | 'error' | 'conflict';
 
 interface SyncOptions {
-  client: SupabaseClient;
   userId: string;
   namespace: string;
   remote: WorkspaceVersion;
@@ -15,7 +13,7 @@ interface SyncOptions {
   onResolve: (workspace: WorkspaceData) => void;
 }
 
-export function useWorkspaceSync({ client, userId, namespace, remote, draft, data, onResolve }: SyncOptions) {
+export function useWorkspaceSync({ userId, namespace, remote, draft, data, onResolve }: SyncOptions) {
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('pending');
   const latest = useRef(data);
   const saved = useRef(remote);
@@ -41,10 +39,10 @@ export function useWorkspaceSync({ client, userId, namespace, remote, draft, dat
         try {
           let revision: number;
           try {
-            revision = await writeWorkspace(client, userId, { data: snapshot, revision: baseRevision.current });
+            revision = await writeWorkspace(userId, { data: snapshot, revision: baseRevision.current });
           } catch (error) {
             if (!(error instanceof RevisionConflict)) throw error;
-            const current = await fetchWorkspace(client, userId);
+            const current = await fetchWorkspace(userId);
             if (!current || current.revision === null || !sameWorkspace(current.data, snapshot)) throw error;
             revision = current.revision;
           }
@@ -69,7 +67,7 @@ export function useWorkspaceSync({ client, userId, namespace, remote, draft, dat
 
     running.current = sync().finally(() => { running.current = null; });
     return running.current;
-  }, [client, namespace, userId]);
+  }, [namespace, userId]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void saveWorkspace(); }, 600);
@@ -80,7 +78,7 @@ export function useWorkspaceSync({ client, userId, namespace, remote, draft, dat
     if (running.current) return;
     setSaveStatus('saving');
     try {
-      const current = await fetchWorkspace(client, userId);
+      const current = await fetchWorkspace(userId);
       if (!current) throw new Error('Workspace version was not found.');
       const merged = withLocalCopies(current.data, latest.current);
       saved.current = current;

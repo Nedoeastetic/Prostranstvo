@@ -1,4 +1,3 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { v4 as uuid } from 'uuid';
 import { demoProjects } from './data/demoProjects';
 import { parsePlan } from './planFile';
@@ -15,8 +14,6 @@ export interface WorkspaceVersion {
   revision: number | null;
 }
 
-const TABLE = 'prostranstvo_workspaces';
-
 export function blankWorkspace(profileName: string): WorkspaceData {
   return { profileName, plans: demoProjects, customObjectTypes: [] };
 }
@@ -29,23 +26,25 @@ function parseWorkspace(data: WorkspaceData): WorkspaceData {
   return { ...data, plans: data.plans.map(parsePlan) };
 }
 
-export async function fetchWorkspace(client: SupabaseClient, userId: string): Promise<WorkspaceVersion | null> {
-  const { data, error } = await client.from(TABLE).select('data, revision').eq('user_id', userId).maybeSingle();
-  if (error) throw error;
-  return data ? { data: parseWorkspace(data.data), revision: data.revision } : null;
+export async function fetchWorkspace(userId: string): Promise<WorkspaceVersion | null> {
+  const response = await fetch('/api/workspace', { headers: { 'X-Workspace-Owner': userId } });
+  if (!response.ok) throw new Error(`Ошибка загрузки чертежей (${response.status}).`);
+  const version: WorkspaceVersion | null = await response.json();
+  return version ? { data: parseWorkspace(version.data), revision: version.revision } : null;
 }
 
 export class RevisionConflict extends Error {}
 
-export async function writeWorkspace(client: SupabaseClient, userId: string, version: WorkspaceVersion) {
-  const { data, error } = version.revision === null
-    ? await client.from(TABLE).insert({ user_id: userId, data: version.data }).select('revision').single()
-    : await client.from(TABLE).update({ data: version.data }).eq('user_id', userId)
-      .eq('revision', version.revision).select('revision').maybeSingle();
-
-  if (error?.code === '23505' || (!error && !data)) throw new RevisionConflict();
-  if (error) throw error;
-  return data!.revision as number;
+export async function writeWorkspace(userId: string, version: WorkspaceVersion) {
+  const response = await fetch('/api/workspace', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json', 'X-Workspace-Owner': userId },
+    body: JSON.stringify(version),
+  });
+  if (response.status === 409) throw new RevisionConflict();
+  if (!response.ok) throw new Error(`Ошибка сохранения чертежей (${response.status}).`);
+  const { revision }: { revision: number } = await response.json();
+  return revision;
 }
 
 export function readDraft(key: string): WorkspaceVersion | null {

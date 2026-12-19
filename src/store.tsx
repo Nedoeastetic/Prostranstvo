@@ -1,5 +1,4 @@
 import React, { createContext, useContext, useReducer, ReactNode, useMemo } from 'react';
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { PlanData, EquipmentObject, FunctionalZone, ValidationResult, AIRecommendation, CustomObjectType } from './types';
 import { demoPlan } from './data/demoPlan';
 import { demoProjects } from './data/demoProjects';
@@ -374,7 +373,6 @@ const AppContext = createContext<{
 } | null>(null);
 
 interface AppProviderProps {
-  client: SupabaseClient;
   userId: string;
   email: string;
   namespace: string;
@@ -383,13 +381,13 @@ interface AppProviderProps {
   children: ReactNode;
 }
 
-export function AppProvider({ client, userId, email, namespace, remote, draft, children }: AppProviderProps) {
+export function AppProvider({ userId, email, namespace, remote, draft, children }: AppProviderProps) {
   const [state, dispatch] = useReducer(appReducer, draft?.data ?? remote.data, initializeWorkspace);
   const { profileName, currentPlan, otherPlans, customObjectTypes } = state;
   const data = useMemo(() => ({ profileName, plans: [currentPlan, ...otherPlans], customObjectTypes }),
     [profileName, currentPlan, otherPlans, customObjectTypes]);
   const sync = useWorkspaceSync({
-    client, userId, namespace, remote, draft, data,
+    userId, namespace, remote, draft, data,
     onResolve: (workspace) => dispatch({ type: 'RESTORE_WORKSPACE', payload: workspace }),
   });
 

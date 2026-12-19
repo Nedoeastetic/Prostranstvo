@@ -1,21 +1,19 @@
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import type { SupabaseClient, User } from '@supabase/supabase-js';
 import { AppProvider } from '../store';
-import { workspaceNamespace } from '../supabase';
+import { authClient, workspaceNamespace } from '../authClient';
+import type { AccountSession } from '../authClient';
 import { blankWorkspace, fetchWorkspace, readDraft } from '../workspace';
 import type { WorkspaceVersion } from '../workspace';
 
 interface CloudWorkspaceProps {
-  client: SupabaseClient;
-  user: User;
+  user: AccountSession['user'];
   children: ReactNode;
 }
 
-export default function CloudWorkspace({ client, user, children }: CloudWorkspaceProps) {
+export default function CloudWorkspace({ user, children }: CloudWorkspaceProps) {
   const { id, email } = user;
-  const name = typeof user.user_metadata.display_name === 'string'
-    ? user.user_metadata.display_name : 'Пользователь';
+  const name = user.name.trim().slice(0, 80) || 'Пользователь';
   const namespace = workspaceNamespace(id);
   const [remote, setRemote] = useState<WorkspaceVersion>();
   const [draft] = useState(() => readDraft(namespace));
@@ -25,7 +23,7 @@ export default function CloudWorkspace({ client, user, children }: CloudWorkspac
   useEffect(() => {
     let active = true;
     setError('');
-    fetchWorkspace(client, id)
+    fetchWorkspace(id)
       .then((result) => {
         if (active) setRemote(result ?? { data: blankWorkspace(name), revision: null });
       })
@@ -33,10 +31,10 @@ export default function CloudWorkspace({ client, user, children }: CloudWorkspac
         if (active) setError('Не удалось открыть чертежи. Проверьте подключение и повторите попытку.');
       });
     return () => { active = false; };
-  }, [client, id, name, attempt]);
+  }, [id, name, attempt]);
 
   if (remote) {
-    return <AppProvider client={client} userId={id} email={email ?? ''} namespace={namespace} remote={remote} draft={draft}>{children}</AppProvider>;
+    return <AppProvider userId={id} email={email} namespace={namespace} remote={remote} draft={draft}>{children}</AppProvider>;
   }
 
   return (
@@ -47,7 +45,7 @@ export default function CloudWorkspace({ client, user, children }: CloudWorkspac
           <div className="flex gap-4">
             <button type="button" className="text-blue-300" onClick={() => setAttempt((value) => value + 1)}>Повторить</button>
             <button type="button" onClick={async () => {
-              const { error } = await client.auth.signOut({ scope: 'local' });
+              const { error } = await authClient.signOut();
               if (error) setError('Не удалось выйти из аккаунта. Повторите попытку.');
             }}>Выйти</button>
           </div>

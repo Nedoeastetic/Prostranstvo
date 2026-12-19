@@ -29,7 +29,7 @@
 
 ## Локальный запуск
 
-Потребуются **Node.js 22+**, npm и проект Supabase.
+Потребуются **Node.js 22.18+**, npm и PostgreSQL. Для локальной проверки почты достаточно терминала сервера.
 
 ### 1. Установите зависимости
 
@@ -39,12 +39,14 @@
 npm ci
 ```
 
-### 2. Настройте Supabase
+### 2. Создайте базу PostgreSQL
 
-1. Создайте проект Supabase. В его **SQL Editor** один раз выполните содержимое [SQL-миграции](supabase/migrations/20261219000100_private_workspaces.sql). Она создаёт хранилище чертежей и правила доступа по владельцу.
-2. Откройте настройки **Authentication**, включите провайдер **Email** и подтверждение адреса (**Confirm email**). В **URL Configuration** укажите `http://localhost:3000/` в поле **Site URL** для локальной разработки и добавьте этот же адрес в **Redirect URLs**. Если используете `127.0.0.1` или другой порт, добавьте именно тот адрес, по которому открываете приложение. [Настройка адресов возврата в Supabase](https://supabase.com/docs/guides/auth/redirect-urls)
-3. Возьмите адрес проекта и ключ **Publishable key** с префиксом `sb_publishable_`. В переменные `VITE_` вносите только публичные значения, поскольку Vite включает их в клиентскую сборку. [Типы ключей Supabase](https://supabase.com/docs/guides/getting-started/api-keys)
-4. Для регистрации пользователей вне команды проекта настройте собственный SMTP. Встроенная почта Supabase подходит для пробных писем участникам команды. [Подключение SMTP](https://supabase.com/docs/guides/auth/auth-smtp)
+Подключитесь к PostgreSQL с правами создания ролей и баз. Выполните команды по отдельности и подставьте пароль для роли приложения.
+
+```sql
+CREATE ROLE prostranstvo LOGIN PASSWORD 'CHANGE_ME';
+CREATE DATABASE prostranstvo OWNER prostranstvo;
+```
 
 ### 3. Заполните `.env.local`
 
@@ -54,73 +56,104 @@ npm ci
 if (-not (Test-Path .env.local)) { Copy-Item .env.example .env.local }
 ```
 
-Подставьте значения своего проекта.
+Укажите адрес базы и пароль, заданный на предыдущем шаге. Для `BETTER_AUTH_SECRET` можно сгенерировать случайное значение командой ниже. Сервер читает `.env.local` при запуске. Этот файл исключён из Git.
 
-```dotenv
-VITE_SUPABASE_URL=https://YOUR_PROJECT_REF.supabase.co
-VITE_SUPABASE_PUBLISHABLE_KEY=sb_publishable_YOUR_KEY
+```bash
+node -e "console.log(require('node:crypto').randomBytes(32).toString('hex'))"
 ```
 
-Перезапустите Vite после изменения переменных.
+```dotenv
+DATABASE_URL=postgresql://prostranstvo:CHANGE_ME@127.0.0.1:5432/prostranstvo
+BETTER_AUTH_SECRET=YOUR_GENERATED_SECRET
+APP_ORIGIN=http://127.0.0.1:3000
+PORT=3001
+HOST=127.0.0.1
+MAIL_MODE=console
+```
 
-### 4. Запустите приложение
+Если пароль содержит специальные символы, закодируйте их в строке подключения. `APP_ORIGIN` должен совпадать с адресом в браузере, включая порт и различие между `localhost` и `127.0.0.1`. После изменения настроек перезапустите API и Vite.
+
+### 4. Примените схему и запустите приложение
+
+Из корня репозитория выполните миграцию и запустите API.
+
+```bash
+npm run db:migrate
+npm run dev:api
+```
+
+Во втором терминале запустите фронтенд.
 
 ```bash
 npm run dev
 ```
 
-Откройте [http://localhost:3000/](http://localhost:3000/), нажмите **«Создать аккаунт»**, подтвердите почту и войдите. Для подтверждения регистрации и восстановления пароля открывайте ссылку из письма в том же браузере и профиле, откуда отправили запрос. После подтверждения можно входить в аккаунт на других устройствах.
+Откройте [http://127.0.0.1:3000/](http://127.0.0.1:3000/) и нажмите **«Создать аккаунт»**. При `MAIL_MODE=console` ссылка подтверждения появится в терминале `dev:api`. Откройте её и войдите. Ссылка сброса пароля в этом режиме тоже выводится в терминал.
 
 ## Публикация
 
-Заполните переменные Supabase в среде сборки и выполните команды ниже. Результат появится в `dist/`.
+Соберите фронтенд в `dist/`.
 
 ```bash
 npm run typecheck
 npm run build
 ```
 
-Для локального просмотра сборки запустите `npm exec -- vite preview --host 127.0.0.1`. Для проверки регистрации или восстановления пароля из preview добавьте адрес, который покажет Vite, в **Redirect URLs**.
+Разместите приложение на сервере с Node.js и доступом к PostgreSQL. Установите `NODE_ENV=production` и задайте `APP_ORIGIN`, например `https://planner.example.com`. Настройте HTTPS на обратном прокси и направьте через него весь сайт, включая `/api`, на Node.js. Укажите `MAIL_MODE=smtp` и заполните `SMTP_HOST`, `SMTP_PORT`, `SMTP_FROM` и пару `SMTP_USER`/`SMTP_PASSWORD`, если SMTP-сервер требует аутентификацию. `DATABASE_URL` и `BETTER_AUTH_SECRET` задаются только в окружении сервера.
 
-Чтобы пользоваться приложением с другого устройства, разместите `dist/` на статическом HTTPS-хостинге. Укажите опубликованный URL в **Site URL**, добавьте его в **Redirect URLs** и используйте тот же проект Supabase для всех сборок, которые должны открывать одни и те же аккаунты. На другом устройстве откройте опубликованный адрес и войдите под той же почтой. [Настройка адресов возврата в Supabase](https://supabase.com/docs/guides/auth/redirect-urls)
+```bash
+npm run db:migrate
+npm start
+```
+
+Node.js обслуживает API и файлы из `dist/`. Откройте общий HTTPS-адрес на другом устройстве и войдите с той же почтой. Для проверки собранной версии на своём компьютере можно выполнить `npm start` с `APP_ORIGIN=http://127.0.0.1:3001` и открыть этот адрес.
+
+Если Node.js принимает запросы от доверенного обратного прокси на том же сервере и прокси перезаписывает `X-Forwarded-For` адресом клиента, можно задать `TRUST_LOOPBACK_PROXY=true`. В этом случае ограничение частоты попыток входа учитывает адрес посетителя за прокси.
 
 ## Техническая документация
 
 ### Архитектура и структура исходников
 
-Фронтенд — одностраничное приложение на React 18 и TypeScript. Vite собирает его в статические файлы. Tailwind CSS 4 отвечает за стили, Canvas 2D рисует план, Three.js строит 3D-сцену. React Context и `useReducer` хранят состояние открытого проекта. Браузер обращается к Supabase через `@supabase/supabase-js`.
+Фронтенд — одностраничное приложение на React 18 и TypeScript. Vite собирает его в статические файлы. Tailwind CSS 4 отвечает за стили, Canvas 2D рисует план, Three.js строит 3D-сцену. React Context и `useReducer` хранят состояние открытого проекта. Сервер Express использует Better Auth для входа и `pg` для запросов к PostgreSQL. В режиме разработки Vite пересылает запросы `/api` на локальный сервер Node.js. [Подключение PostgreSQL к Better Auth](https://better-auth.com/docs/adapters/postgresql)
 
 ```mermaid
 flowchart LR
-    UI["Приложение React"] -->|"Вход и сессия"| Auth["Supabase Auth"]
-    UI -->|"Data API с токеном пользователя"| DB["PostgreSQL с RLS"]
+    UI["Приложение React"] -->|"HTTP API и cookie сессии"| API["Node.js / Express"]
+    API -->|"Аккаунты, сессии и чертежи"| DB["PostgreSQL"]
+    API -->|"Подтверждение и сброс пароля"| Mail["SMTP"]
     UI -->|"Запрос ассистенту и контекст плана"| AI["Pollinations"]
 ```
 
 | Задача | Основные файлы |
 | --- | --- |
 | Вход в приложение и навигация | [`src/main.tsx`](src/main.tsx), [`src/App.tsx`](src/App.tsx) |
-| Регистрация, сессия и загрузка аккаунта | [`src/supabase.ts`](src/supabase.ts), [`LoginScreen.tsx`](src/components/LoginScreen.tsx), [`AuthGate.tsx`](src/components/AuthGate.tsx), [`CloudWorkspace.tsx`](src/components/CloudWorkspace.tsx) |
+| Регистрация, сессия и загрузка аккаунта | [`server/auth.mjs`](server/auth.mjs), [`src/authClient.ts`](src/authClient.ts), [`LoginScreen.tsx`](src/components/LoginScreen.tsx), [`AuthGate.tsx`](src/components/AuthGate.tsx), [`CloudWorkspace.tsx`](src/components/CloudWorkspace.tsx) |
 | Модель чертежа, состояние и демонстрационные планы | [`src/types.ts`](src/types.ts), [`src/store.tsx`](src/store.tsx), [`src/data/`](src/data/) |
 | Главная, кабинет и предпросмотр | [`HomePage.tsx`](src/components/HomePage.tsx), [`AccountPanel.tsx`](src/components/AccountPanel.tsx), [`PlanPreview.tsx`](src/components/PlanPreview.tsx) |
 | Редактор, инвентаризация и проверка | [`Editor2D.tsx`](src/components/Editor2D.tsx), [`Sidebar.tsx`](src/components/Sidebar.tsx), [`InventoryPanel.tsx`](src/components/InventoryPanel.tsx), [`ValidationPanel.tsx`](src/components/ValidationPanel.tsx) |
 | Трёхмерный вид | [`View3D.tsx`](src/components/View3D.tsx) |
 | Импорт и экспорт | [`ImportModal.tsx`](src/components/ImportModal.tsx), [`TopBar.tsx`](src/components/TopBar.tsx), [`src/planFile.ts`](src/planFile.ts) |
-| Облачное сохранение | [`src/workspace.ts`](src/workspace.ts), [`src/useWorkspaceSync.ts`](src/useWorkspaceSync.ts), [`supabase/migrations/`](supabase/migrations/) |
+| Сохранение чертежей | [`src/workspace.ts`](src/workspace.ts), [`src/useWorkspaceSync.ts`](src/useWorkspaceSync.ts), [`server/workspaces.mjs`](server/workspaces.mjs) |
+| Запуск сервера и схема БД | [`server/index.mjs`](server/index.mjs), [`server/app.mjs`](server/app.mjs), [`server/migrate.mjs`](server/migrate.mjs), [`server/schema.sql`](server/schema.sql) |
 | ИИ-ассистент и локальные правила | [`AIAssistant.tsx`](src/components/AIAssistant.tsx), [`src/aiAssistant.functions.ts`](src/aiAssistant.functions.ts), [`src/localAssistant.ts`](src/localAssistant.ts), [`src/normalizePlan.ts`](src/normalizePlan.ts) |
 
 ### Модель данных и доступ
 
 `PlanData` — общая модель редактора, инвентаризации, проверки и 3D-вида. Она содержит ID, имя, даты создания и изменения, помещение (`room`), зоны (`zones`) и оборудование (`objects`). Координаты и размеры задаются в метрах, поворот объекта — в градусах. Зона описывается полигоном. Объект может ссылаться на зону через `zoneId`. [Типы данных](src/types.ts)
 
-В `public.prostranstvo_workspaces` хранится одна строка на аккаунт. `user_id` — первичный ключ и ссылка на `auth.users.id`. Поле `data` типа `jsonb` содержит `profileName`, `plans` и `customObjectTypes`. `revision` и `updated_at` обновляются в PostgreSQL. [SQL-миграция](supabase/migrations/20261219000100_private_workspaces.sql)
+В `app_workspaces` хранится одна строка на аккаунт. `user_id` — первичный ключ и ссылка на `"user".id` в схеме Better Auth. Поле `data` типа `jsonb` содержит `profileName`, `plans` и `customObjectTypes`. При успешном сохранении PostgreSQL увеличивает `revision` и меняет `updated_at`. [SQL-схема](server/schema.sql)
 
-`LoginScreen` вызывает Supabase Auth для регистрации, входа и восстановления пароля. `AuthGate` обрабатывает код из ссылки письма через PKCE и следит за сессией. Клиент отправляет токен пользователя в Data API. Политики Row Level Security (RLS) разрешают чтение, создание и обновление рабочей области только при совпадении `auth.uid()` с `user_id`. [Документация Supabase по RLS](https://supabase.com/docs/guides/database/postgres/row-level-security)
+`/api/auth/*` обслуживает регистрацию, подтверждение почты, вход, выход и восстановление пароля. Better Auth хранит учётные записи и сессии в PostgreSQL. Браузер передаёт серверу cookie сессии. Сервер определяет владельца по этой сессии, сверяет ожидаемый аккаунт клиента и выбирает строку только по ID владельца. Сохранение проверяет источник запроса и структуру JSON. [Сессии Better Auth](https://better-auth.com/docs/concepts/session-management)
+
+| API чертежей | Результат |
+| --- | --- |
+| `GET /api/workspace` | Чертежи и ревизия текущего аккаунта. Для нового аккаунта до первого сохранения возвращает `null`. |
+| `PUT /api/workspace` | Сохраняет `{ data, revision }`. `revision: null` используется при первой записи. Ответ содержит новую ревизию, при конфликте возвращается `409`. |
 
 ### Сохранение и разрешение конфликтов
 
 1. После входа приложение загружает рабочую область. Новый аккаунт начинает с демонстрационных чертежей.
-2. Изменения автоматически отправляются после короткой паузы. Кнопка **«Сохранить»** отправляет их сразу. До подтверждения записи черновик хранится в браузере отдельно для каждого аккаунта и проекта Supabase.
+2. Изменения автоматически отправляются после короткой паузы. Кнопка **«Сохранить»** отправляет их сразу. До подтверждения записи черновик хранится в браузере отдельно для каждого аккаунта.
 3. Приложение обновляет строку с той ревизией, которую получило при загрузке или последнем успешном сохранении. Если другой сеанс уже записал новую ревизию, в кабинете появляется кнопка **«Объединить чертежи»**. Она сохраняет облачные версии, а отличающиеся локальные чертежи добавляет отдельными копиями.
 4. Другой сеанс получает актуальные чертежи при входе или перезагрузке страницы. История чата остаётся в браузере.
 
@@ -138,20 +171,22 @@ npm run typecheck
 npm run build
 ```
 
-После подключения Supabase проверьте основной сценарий в браузере.
+После запуска API и фронтенда проверьте основной сценарий в браузере.
 
 1. Зарегистрируйтесь, подтвердите адрес, войдите и откройте «Личный кабинет».
 2. Создайте чертёж, добавьте оборудование и дождитесь статуса **«Сохранено в аккаунте»**. Переименуйте чертёж и откройте его после перезагрузки.
 3. Войдите в тот же аккаунт из другого профиля браузера, откройте чертёж и проверьте его инвентаризацию. Повторите вход с другим аккаунтом и убедитесь, что чертёж первого пользователя отсутствует в списке.
 4. Скачайте JSON и загрузите его обратно. В списке должна появиться отдельная копия с тем же оборудованием.
 
+Интеграционный тест можно запустить на отдельной PostgreSQL с уже применённой схемой. Укажите её строку подключения в `TEST_DATABASE_URL` и выполните `npm run test:integration`. Тест проверяет подтверждение почты, доступ к чертежам из отдельных сеансов, изоляцию аккаунтов, конфликт версий и восстановление пароля. Письма в тесте перехватываются локально.
+
 ## Если запуск не удался
 
 | Симптом | Что проверить |
 | --- | --- |
-| **«Вход пока не настроен»** | Файл `.env.local` лежит в корне, URL проекта использует HTTPS, ключ начинается с `sb_publishable_`. Vite перезапущен или сборка пересобрана после изменения переменных. |
-| Vite сообщает, что порт 3000 занят | Освободите порт или измените `server.port` и `server.hmr.port` в `vite.config.js`. Если сменили порт, добавьте новый адрес приложения в **Redirect URLs**. |
-| Письмо не пришло | Проверьте адрес, «Спам», настройки **Confirm email** и SMTP. Встроенная отправка доступна адресам участников команды проекта. |
-| Ссылка из письма не открывает нужный экран | Проверьте **Site URL** и **Redirect URLs**. Откройте свежую ссылку в том же браузере и по тому же адресу приложения, откуда запросили её. |
-| **«Не удалось открыть чертежи»** | Проверьте доступность Supabase и выполнение SQL-миграции именно в проекте, адрес которого указан в `.env.local`. |
+| **«Не удалось связаться с сервером входа»** | Запущен `npm run dev:api`, работает PostgreSQL и применена схема через `npm run db:migrate`. В разработке Vite должен проксировать `/api` на порт Node.js. |
+| Vite сообщает, что порт 3000 занят | Освободите порт или выберите другой через `npm run dev -- --port 3002` и обновите `APP_ORIGIN`. |
+| Письмо не пришло | При `MAIL_MODE=console` проверьте терминал Node.js. При `MAIL_MODE=smtp` проверьте адрес, «Спам» и настройки SMTP. |
+| Ссылка из письма не открывает нужный экран | Проверьте `APP_ORIGIN` и запросите свежую ссылку. На другом устройстве открывайте опубликованный HTTPS-адрес. |
+| **«Не удалось открыть чертежи»** | Проверьте подключение к PostgreSQL и наличие таблицы `app_workspaces` в базе, которую использует Node.js. |
 | **«В аккаунте есть новая версия»** | Откройте кабинет и нажмите **«Объединить чертежи»**, чтобы сохранить локальные варианты отдельными копиями. |

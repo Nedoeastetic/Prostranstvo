@@ -1,5 +1,4 @@
 import { useState } from 'react';
-import type { SupabaseClient } from '@supabase/supabase-js';
 import { useAppState } from './store';
 import AuthGate from './components/AuthGate';
 import CloudWorkspace from './components/CloudWorkspace';
@@ -13,9 +12,9 @@ import AIAssistant from './components/AIAssistant';
 import View3D from './components/View3D';
 import { v4 as uuid } from 'uuid';
 import type { PlanData } from './types';
-import { supabase } from './supabase';
+import { authClient } from './authClient';
 
-function AppContent({ client }: { client: SupabaseClient }) {
+function AppContent() {
   const { state, dispatch, saveWorkspace } = useAppState();
   const [logoutError, setLogoutError] = useState('');
   const [loggingOut, setLoggingOut] = useState(false);
@@ -29,7 +28,7 @@ function AppContent({ client }: { client: SupabaseClient }) {
         setLogoutError('Есть изменения, которые ещё не сохранились. Проверьте статус сохранения в личном кабинете.');
         return;
       }
-      const { error } = await client.auth.signOut({ scope: 'local' });
+      const { error } = await authClient.signOut();
       if (error) throw error;
     } catch {
       setLogoutError('Не удалось выйти из аккаунта. Повторите попытку.');
@@ -90,20 +89,11 @@ function AppContent({ client }: { client: SupabaseClient }) {
 }
 
 export default function App() {
-  const client = supabase;
-  if (!client) {
-    return (
-      <main className="mx-auto max-w-lg space-y-3 px-6 py-20 text-slate-100">
-        <h1 className="text-2xl font-semibold">Вход пока не настроен</h1>
-        <p>Подключите проект Supabase в файле <code>.env.local</code>. Порядок настройки описан в README.</p>
-      </main>
-    );
-  }
   return (
-    <AuthGate client={client}>
+    <AuthGate>
       {(session) => (
-        <CloudWorkspace key={session.user.id} client={client} user={session.user}>
-          <AppContent client={client} />
+        <CloudWorkspace key={session.user.id} user={session.user}>
+          <AppContent />
         </CloudWorkspace>
       )}
     </AuthGate>

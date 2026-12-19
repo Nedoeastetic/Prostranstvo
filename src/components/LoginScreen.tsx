@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import type { SupabaseClient } from '@supabase/supabase-js';
+import { authClient } from '../authClient';
 
 type Mode = 'login' | 'register' | 'forgot' | 'reset';
 
@@ -13,27 +13,27 @@ const actions: Record<Mode, string> = {
 const fieldClass = 'mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-slate-950 focus:border-blue-600 focus:outline-none';
 
 interface LoginScreenProps {
-  client: SupabaseClient;
-  recovery: boolean;
   initialNotice: string;
-  onRecoveryDone: () => void;
-  onCancelRecovery: () => Promise<void>;
+  resetToken?: string;
+  onCloseReset?: (notice: string) => void;
 }
 
 function errorText(error: unknown) {
   const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+  if (error && typeof error === 'object' && 'status' in error && error.status === 429) {
+    return 'Слишком много попыток. Попробуйте через несколько минут.';
+  }
   switch (code) {
-    case 'invalid_credentials': return 'Проверьте почту и пароль.';
-    case 'email_not_confirmed': return 'Сначала подтвердите адрес почты по ссылке из письма.';
-    case 'weak_password': return 'Этот пароль не подходит. Выберите более длинный и сложный пароль.';
-    case 'same_password': return 'Новый пароль должен отличаться от предыдущего.';
-    case 'over_email_send_rate_limit':
-    case 'over_request_rate_limit': return 'Слишком много попыток. Попробуйте через несколько минут.';
+    case 'INVALID_EMAIL_OR_PASSWORD': return 'Проверьте почту и пароль.';
+    case 'EMAIL_NOT_VERIFIED': return 'Сначала подтвердите адрес почты по ссылке из письма.';
+    case 'PASSWORD_TOO_SHORT': return 'Пароль должен содержать не менее 8 символов.';
+    case 'PASSWORD_TOO_LONG': return 'Пароль слишком длинный.';
+    case 'INVALID_TOKEN': return 'Ссылка устарела. Запросите новое письмо для восстановления пароля.';
     default: return 'Запрос не выполнен. Проверьте подключение и повторите попытку.';
   }
 }
 
-export default function LoginScreen({ client, recovery, initialNotice, onRecoveryDone, onCancelRecovery }: LoginScreenProps) {
+export default function LoginScreen({ resetToken, initialNotice, onCloseReset }: LoginScreenProps) {
   const [mode, setMode] = useState<Mode>('login');
   const [email, setEmail] = useState('');
   const [name, setName] = useState('');
@@ -42,7 +42,7 @@ export default function LoginScreen({ client, recovery, initialNotice, onRecover
   const [notice, setNotice] = useState(initialNotice);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const view = recovery ? 'reset' : mode;
+  const view = resetToken ? 'reset' : mode;
   const newPassword = view === 'register' || view === 'reset';
 
   function navigate(next: Mode, message = '') {
@@ -68,27 +68,27 @@ export default function LoginScreen({ client, recovery, initialNotice, onRecover
     }
 
     const address = email.trim();
-    const redirectTo = new URL(window.location.pathname, window.location.origin).href;
     setBusy(true);
     try {
       if (view === 'login') {
-        const { error } = await client.auth.signInWithPassword({ email: address, password });
+        const { error } = await authClient.signIn.email({ email: address, password });
         if (error) throw error;
       } else if (view === 'register') {
-        const { data, error } = await client.auth.signUp({
-          email: address, password,
-          options: { emailRedirectTo: redirectTo, data: { display_name: name.trim() } },
+        const { error } = await authClient.signUp.email({
+          email: address, password, name: name.trim(), callbackURL: new URL('/?verified=1', location.origin).href,
         });
         if (error) throw error;
-        if (!data.session) navigate('login', 'Проверьте почту. Для подтверждения откройте ссылку из письма в этом же браузере.');
+        navigate('login', 'Проверьте почту и откройте ссылку для подтверждения адреса.');
       } else if (view === 'forgot') {
-        const { error } = await client.auth.resetPasswordForEmail(address, { redirectTo });
+        const { error } = await authClient.requestPasswordReset({
+          email: address, redirectTo: new URL('/?reset=1', location.origin).href,
+        });
         if (error) throw error;
-        navigate('login', 'Если аккаунт существует, придёт письмо. Откройте ссылку в этом же браузере.');
-      } else {
-        const { error } = await client.auth.updateUser({ password });
+        navigate('login', 'Если аккаунт существует, придёт письмо со ссылкой для восстановления.');
+      } else if (resetToken) {
+        const { error } = await authClient.resetPassword({ token: resetToken, newPassword: password });
         if (error) throw error;
-        onRecoveryDone();
+        onCloseReset?.('Пароль изменён. Войдите с новым паролем.');
       }
     } catch (failure) {
       setError(errorText(failure));
@@ -108,17 +108,19 @@ export default function LoginScreen({ client, recovery, initialNotice, onRecover
               <input autoComplete="name" className={fieldClass} value={name} onChange={(e) => setName(e.target.value)} maxLength={80} required />
             </label>
           )}
-          {!recovery && (
+          {view !== 'reset' && (
             <label className="block text-sm font-medium">Электронная почта
               <input type="email" autoComplete="username" className={fieldClass} value={email} onChange={(e) => setEmail(e.target.value)} required />
             </label>
           )}
           {view !== 'forgot' && (
-            <label className="block text-sm font-medium">{view === 'reset' ? 'Новый пароль' : 'Пароль'}
-              <input type="password" autoComplete={newPassword ? 'new-password' : 'current-password'} className={fieldClass}
+            <div className="text-sm font-medium">
+              <label htmlFor="auth-password">{view === 'reset' ? 'Новый пароль' : 'Пароль'}</label>
+              <input id="auth-password" type="password" autoComplete={newPassword ? 'new-password' : 'current-password'} className={fieldClass}
+                aria-describedby={newPassword ? 'auth-password-hint' : undefined}
                 value={password} onChange={(e) => setPassword(e.target.value)} minLength={newPassword ? 8 : undefined} required />
-              {newPassword && <span className="mt-1 block text-xs text-slate-600">Минимум 8 символов</span>}
-            </label>
+              {newPassword && <span id="auth-password-hint" className="mt-1 block text-xs text-slate-600">Минимум 8 символов</span>}
+            </div>
           )}
           {newPassword && (
             <label className="block text-sm font-medium">Повторите пароль
@@ -137,10 +139,8 @@ export default function LoginScreen({ client, recovery, initialNotice, onRecover
               <button type="button" disabled={busy} onClick={() => navigate('register')}>Создать аккаунт</button>
               <button type="button" disabled={busy} onClick={() => navigate('forgot')}>Забыли пароль?</button>
             </>
-          ) : recovery ? (
-            <button type="button" disabled={busy} onClick={async () => {
-              try { await onCancelRecovery(); } catch { setError('Не удалось выйти из аккаунта. Повторите попытку.'); }
-            }}>Отменить и выйти</button>
+          ) : view === 'reset' ? (
+            <button type="button" disabled={busy} onClick={() => onCloseReset?.('')}>Отмена</button>
           ) : (
             <button type="button" disabled={busy} onClick={() => navigate('login')}>Вернуться ко входу</button>
           )}
